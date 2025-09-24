@@ -1,0 +1,136 @@
+name: Update Magisk Files
+
+# 每周一凌晨2点运行
+on:
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:  # 允许手动触发
+
+jobs:
+  update-magisk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up environment
+        run: |
+          mkdir -p Magisk
+          echo "CURRENT_DIR=$(pwd)" >> $GITHUB_ENV
+
+      # 更新Magisk.apk（topjohnwu/Magisk）
+      - name: Update Magisk.apk from topjohnwu/Magisk
+        run: |
+          # 获取包括预发布的最新release
+          RESPONSE=$(curl -s "https://api.github.com/repos/topjohnwu/Magisk/releases?per_page=1&include_prereleases=true")
+          
+          # 提取基础信息
+          TAG_NAME=$(echo "$RESPONSE" | jq -r '.[0].tag_name')
+          RELEASE_DATE=$(echo "$RESPONSE" | jq -r '.[0].published_at' | cut -c 1-10 | tr -d '-')
+          SHORT_DATE=$(echo "$RELEASE_DATE" | sed 's/^..//')
+          
+          # 提取版本号
+          VERSION=$(echo "$TAG_NAME" | sed 's/^v//')
+          
+          # 确定发布渠道（stable/beta）
+          IS_PRERELEASE=$(echo "$RESPONSE" | jq -r '.[0].prerelease')
+          CHANNEL="beta"
+          [ "$IS_PRERELEASE" = "false" ] && CHANNEL="stable"
+          
+          # 查找APK下载链接（匹配Magisk-*.apk）
+          APK_URL=$(echo "$RESPONSE" | jq -r '.[0].assets[] | select(.name | test("Magisk-.*\\.apk")) | .browser_download_url')
+          
+          # 检查是否获取到有效信息
+          if [ -z "$APK_URL" ] || [ "$APK_URL" = "null" ]; then
+            echo "❌ 未找到Magisk APK下载链接"
+            exit 0
+          fi
+          
+          # 检查本地版本是否已为最新
+          CURRENT_VERSION=$(cat Magisk/MagiskVer 2>/dev/null | awk -F'[/-]' '{print $2}')
+          if [ "$CURRENT_VERSION" = "$VERSION" ]; then
+            echo "✅ Magisk已是最新版本（$VERSION），无需更新"
+            exit 0
+          fi
+          
+          # 下载并更新文件
+          echo "📥 下载最新Magisk: $APK_URL"
+          curl -L --retry 3 "$APK_URL" -o Magisk/Magisk.apk
+          
+          # 更新版本文件
+          VERSION_LINE="Magisk-v$VERSION-$CHANNEL-$SHORT_DATE"
+          echo "$VERSION_LINE" > Magisk/MagiskVer
+          echo "✅ 已更新Magisk到版本: $VERSION_LINE"
+
+      # 更新MagiskAlpha.apk（vvb2060/Magisk）
+      - name: Update MagiskAlpha.apk from vvb2060/Magisk
+        run: |
+          # 获取最新release
+          RESPONSE=$(curl -s "https://api.github.com/repos/vvb2060/Magisk/releases/latest")
+          
+          # 提取基础信息
+          TAG_NAME=$(echo "$RESPONSE" | jq -r '.tag_name')
+          RELEASE_DATE=$(echo "$RESPONSE" | jq -r '.published_at' | cut -c 1-10 | tr -d '-')
+          SHORT_DATE=$(echo "$RELEASE_DATE" | sed 's/^..//')
+          
+          # 提取版本信息（从标题中提取commit信息）
+          TITLE=$(echo "$RESPONSE" | jq -r '.name')
+          COMMIT=$(echo "$TITLE" | cut -d'-' -f1)
+          
+          # 查找APK下载链接
+          APK_URL=$(echo "$RESPONSE" | jq -r '.assets[] | select(.name == "app-release.apk") | .browser_download_url')
+          
+          # 检查是否获取到有效信息
+          if [ -z "$APK_URL" ] || [ "$APK_URL" = "null" ]; then
+            echo "❌ 未找到MagiskAlpha APK下载链接"
+            exit 0
+          fi
+          
+          # 检查本地版本是否已为最新
+          CURRENT_TAG=$(cat Magisk/MagiskAlphaVer 2>/dev/null | grep -oP '\[\K\d+' | head -1)
+          if [ "$CURRENT_TAG" = "$TAG_NAME" ]; then
+            echo "✅ MagiskAlpha已是最新版本（$TAG_NAME），无需更新"
+            exit 0
+          fi
+          
+          # 下载并更新文件
+          echo "📥 下载最新MagiskAlpha: $APK_URL"
+          curl -L --retry 3 "$APK_URL" -o Magisk/MagiskAlpha.apk
+          
+          # 更新版本文件
+          VERSION_LINE="Magisk-$COMMIT-alpha-[$TAG_NAME]-$SHORT_DATE"
+          echo "$VERSION_LINE" > Magisk/MagiskAlphaVer
+          echo "✅ 已更新MagiskAlpha到版本: $VERSION_LINE"
+
+      # 生成校验和
+      - name: Generate verify.sha256sum
+        run: |
+          # 确保脚本可执行
+          chmod +x Magisk/genverify.sh
+          # 运行生成校验和的脚本
+          cd Magisk
+          ./genverify.sh
+          echo "✅ 已更新verify.sha256sum校验和"
+
+      # 检查变更并提交
+      - name: Check for changes
+        id: check_changes
+        run: |
+          git status
+          if git diff --quiet; then
+            echo "changes=false" >> $GITHUB_OUTPUT
+            echo "ℹ️  无文件变更，无需提交"
+          else
+            echo "changes=true" >> $GITHUB_OUTPUT
+            echo "ℹ️  检测到变更，准备提交"
+          fi
+
+      - name: Commit and push changes
+        if: steps.check_changes.outputs.changes == 'true'
+        run: |
+          git config --global user.name "GitHub Actions"
+          git config --global user.email "actions@github.com"
+          git add .
+          git commit -m "Auto-update Magisk files ($(date +'%Y-%m-%d'))"
+          git push
+          echo "✅ 已提交更新到仓库"
